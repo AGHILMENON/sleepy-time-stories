@@ -35,4 +35,4 @@ def test_rules_veto_a_passing_ai_review():
 def test_short_story_gets_length_fix_note():
     result = review_story(FakeLLM([ai_says()]), "The owl slept.", "5-6", 5)
     assert result["approved"] is False
-    assert "length" in result["fix_notes"]
+    assert "too short" in result["fix_notes"]

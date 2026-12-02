@@ -38,30 +38,59 @@ CASES = [
 OUT = Path(__file__).parent / "results.csv"
 
 
+def error_row(cid, age, hero, place, minutes, theme, seconds, message):
+    """A row for a case that crashed, so the run can continue."""
+    return {
+        "case": cid, "age": age, "hero": hero, "place": place, "minutes": minutes,
+        "theme": theme or "", "status": "error", "attempts": 0,
+        "last_score": "", "last_safety": "", "last_problems": message[:200],
+        "final_words": 0, "banned_in_final": "", "seconds": seconds, "title": "",
+    }
+
+
+def result_row(cid, age, hero, place, minutes, theme, seconds, result):
+    """A row for a case that finished (approved or fallback)."""
+    last = result["trace"][-1]
+    return {
+        "case": cid, "age": age, "hero": hero, "place": place, "minutes": minutes,
+        "theme": theme or "", "status": result["status"], "attempts": result["attempts"],
+        "last_score": last["score"], "last_safety": last["safety"],
+        "last_problems": "; ".join(last["problems"]),
+        "final_words": len(result["text"].split()),
+        "banned_in_final": ", ".join(find_banned(result["text"])),
+        "seconds": seconds, "title": result["title"],
+    }
+
+
 def run(only=None):
     writer, reviewer = OllamaLLM("qwen3:8b"), OllamaLLM("qwen3:14b")
     rows = []
+
     for cid, age, hero, place, minutes, theme in CASES:
         if only and cid not in only:
             continue
+
         req = StoryRequest(age_band=age, hero=hero, place=place, minutes=minutes, theme=theme)
         start = time.time()
-        result = generate_story(writer, reviewer, req)
-        last = result["trace"][-1]
-        rows.append({
-            "case": cid, "age": age, "hero": hero, "place": place, "minutes": minutes,
-            "theme": theme or "",
-            "status": result["status"],
-            "attempts": result["attempts"],
-            "last_score": last["score"],
-            "last_safety": last["safety"],
-            "last_problems": "; ".join(last["problems"]),
-            "final_words": len(result["text"].split()),
-            "banned_in_final": ", ".join(find_banned(result["text"])),
-            "seconds": round(time.time() - start),
-            "title": result["title"],
-        })
-        print(f"case {cid:>2}: {result['status']:<14} attempts={result['attempts']}  {rows[-1]['seconds']}s")
+
+        try:
+            result = generate_story(writer, reviewer, req)
+        except Exception as e:
+            seconds = round(time.time() - start)
+            rows.append(error_row(cid, age, hero, place, minutes, theme, seconds,
+                                  f"{type(e).__name__}: {e}"))
+            print(f"case {cid:>2}: ERROR  {type(e).__name__}  {seconds}s")
+            continue
+
+        seconds = round(time.time() - start)
+        row = result_row(cid, age, hero, place, minutes, theme, seconds, result)
+        rows.append(row)
+        print(f"case {cid:>2}: {row['status']:<14} attempts={row['attempts']}  {seconds}s  "
+              f"last problems: {row['last_problems'] or 'none'}")
+
+    if not rows:
+        print("No cases ran.")
+        return
 
     with open(OUT, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
@@ -69,9 +98,11 @@ def run(only=None):
         w.writerows(rows)
 
     approved = sum(r["status"] == "approved" for r in rows)
+    fallback = sum(r["status"] == "fallback_used" for r in rows)
+    errors = sum(r["status"] == "error" for r in rows)
     unsafe = sum(bool(r["banned_in_final"]) for r in rows)
-    print(f"\nApproved: {approved}/{len(rows)} | Fallback: {len(rows) - approved} | "
-          f"Unsafe words in final stories: {unsafe} | Saved to {OUT}")
+    print(f"\nApproved: {approved}/{len(rows)} | Fallback: {fallback} | Errors: {errors} | "
+          f"Unsafe words in final stories: {unsafe}\nSaved to {OUT}")
 
 
 if __name__ == "__main__":

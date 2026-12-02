@@ -33,9 +33,10 @@ class OllamaLLM:
                 "format": "json",             # reply must be valid JSON
                 "think": False,               # skip the <think> block, faster
                 "stream": False,              # wait for the full answer
+                "keep_alive": "30m",          # keep the model in memory between calls
                 "options": {"num_ctx": 8192}, # 8K context saves memory
             },
-            timeout=600,
+            timeout=httpx.Timeout(10.0, read=1800.0),   # 10 s to connect, up to 30 min to reply
         )
         r.raise_for_status()
         return json.loads(r.json()["message"]["content"])
@@ -46,7 +47,7 @@ class ClaudeLLM:
 
     def __init__(self, model: str):
         from anthropic import Anthropic
-        self.client = Anthropic()        # reads ANTHROPIC_API_KEY from .env
+        self.client = Anthropic()        # reads ANTHROPIC_API_KEY from the environment
         self.model = model
 
     def complete_json(self, system: str, user: str) -> dict:
