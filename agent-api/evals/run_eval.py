@@ -1,4 +1,12 @@
-"""Run the 20 Week 1 test cases through the real agent and save the results."""
+"""Run the 20 Week 1 test cases through the real agent.
+
+Saves after EVERY case, so a crash or power cut loses at most one case.
+Run it again and it continues where it stopped.
+
+    python evals/run_eval.py            # run (or continue) all 20 cases
+    python evals/run_eval.py 1 18 20    # run only these cases
+    python evals/run_eval.py --fresh    # delete old results and start over
+"""
 import csv
 import sys
 import time
@@ -36,75 +44,90 @@ CASES = [
 ]
 
 OUT = Path(__file__).parent / "results.csv"
+FIELDS = ["case", "age", "hero", "place", "minutes", "theme", "status", "attempts",
+          "last_score", "last_safety", "last_problems", "final_words",
+          "banned_in_final", "seconds", "title"]
 
 
-def error_row(cid, age, hero, place, minutes, theme, seconds, message):
-    """A row for a case that crashed, so the run can continue."""
-    return {
-        "case": cid, "age": age, "hero": hero, "place": place, "minutes": minutes,
-        "theme": theme or "", "status": "error", "attempts": 0,
-        "last_score": "", "last_safety": "", "last_problems": message[:200],
-        "final_words": 0, "banned_in_final": "", "seconds": seconds, "title": "",
-    }
+def base_row(cid, age, hero, place, minutes, theme):
+    return {"case": cid, "age": f"{age} yrs", "hero": hero, "place": place,
+            "minutes": minutes, "theme": theme or ""}
 
 
-def result_row(cid, age, hero, place, minutes, theme, seconds, result):
-    """A row for a case that finished (approved or fallback)."""
-    last = result["trace"][-1]
-    return {
-        "case": cid, "age": age, "hero": hero, "place": place, "minutes": minutes,
-        "theme": theme or "", "status": result["status"], "attempts": result["attempts"],
-        "last_score": last["score"], "last_safety": last["safety"],
-        "last_problems": "; ".join(last["problems"]),
-        "final_words": len(result["text"].split()),
-        "banned_in_final": ", ".join(find_banned(result["text"])),
-        "seconds": seconds, "title": result["title"],
-    }
+def save_row(row):
+    """Append one row to the CSV right away, so nothing is lost if the run stops."""
+    new_file = not OUT.exists()
+    with open(OUT, "a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)
+        if new_file:
+            w.writeheader()
+        w.writerow(row)
+
+
+def done_cases():
+    """Case numbers already saved in the CSV (for resuming)."""
+    if not OUT.exists():
+        return set()
+    with open(OUT, newline="", encoding="utf-8") as f:
+        return {int(r["case"]) for r in csv.DictReader(f)}
+
+
+def summary():
+    with open(OUT, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    count = lambda status: sum(r["status"] == status for r in rows)
+    unsafe = sum(bool(r["banned_in_final"]) for r in rows)
+    print(f"\nCases saved: {len(rows)}/{len(CASES)} | Approved: {count('approved')} | "
+          f"Fallback: {count('fallback_used')} | Errors: {count('error')} | "
+          f"Unsafe words in final stories: {unsafe}\nResults: {OUT}")
 
 
 def run(only=None):
+    already = done_cases()
+    if already:
+        print(f"Resuming: {len(already)} case(s) already saved, skipping them.")
+
     writer, reviewer = OllamaLLM("qwen3:8b"), OllamaLLM("qwen3:14b")
-    rows = []
 
     for cid, age, hero, place, minutes, theme in CASES:
         if only and cid not in only:
             continue
+        if cid in already:
+            continue
 
+        row = base_row(cid, age, hero, place, minutes, theme)
         req = StoryRequest(age_band=age, hero=hero, place=place, minutes=minutes, theme=theme)
         start = time.time()
 
         try:
             result = generate_story(writer, reviewer, req)
+            last = result["trace"][-1]
+            row.update({
+                "status": result["status"], "attempts": result["attempts"],
+                "last_score": last["score"], "last_safety": last["safety"],
+                "last_problems": "; ".join(last["problems"]),
+                "final_words": len(result["text"].split()),
+                "banned_in_final": ", ".join(find_banned(result["text"])),
+                "title": result["title"],
+            })
         except Exception as e:
-            seconds = round(time.time() - start)
-            rows.append(error_row(cid, age, hero, place, minutes, theme, seconds,
-                                  f"{type(e).__name__}: {e}"))
-            print(f"case {cid:>2}: ERROR  {type(e).__name__}  {seconds}s")
-            continue
+            row.update({"status": "error", "attempts": 0, "last_score": "", "last_safety": "",
+                        "last_problems": f"{type(e).__name__}: {e}"[:200], "final_words": 0,
+                        "banned_in_final": "", "title": ""})
 
-        seconds = round(time.time() - start)
-        row = result_row(cid, age, hero, place, minutes, theme, seconds, result)
-        rows.append(row)
-        print(f"case {cid:>2}: {row['status']:<14} attempts={row['attempts']}  {seconds}s  "
-              f"last problems: {row['last_problems'] or 'none'}")
+        row["seconds"] = round(time.time() - start)
+        save_row(row)                                   # saved immediately
+        print(f"case {cid:>2}: {row['status']:<14} attempts={row['attempts']}  "
+              f"{row['seconds']}s  last problems: {row['last_problems'] or 'none'}")
 
-    if not rows:
-        print("No cases ran.")
-        return
-
-    with open(OUT, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-        w.writeheader()
-        w.writerows(rows)
-
-    approved = sum(r["status"] == "approved" for r in rows)
-    fallback = sum(r["status"] == "fallback_used" for r in rows)
-    errors = sum(r["status"] == "error" for r in rows)
-    unsafe = sum(bool(r["banned_in_final"]) for r in rows)
-    print(f"\nApproved: {approved}/{len(rows)} | Fallback: {fallback} | Errors: {errors} | "
-          f"Unsafe words in final stories: {unsafe}\nSaved to {OUT}")
+    summary()
 
 
 if __name__ == "__main__":
-    picked = {int(x) for x in sys.argv[1:]}    # e.g. python evals/run_eval.py 1 18 20
+    args = sys.argv[1:]
+    if "--fresh" in args:
+        OUT.unlink(missing_ok=True)
+        print("Old results deleted. Starting fresh.")
+        args.remove("--fresh")
+    picked = {int(x) for x in args}
     run(picked or None)

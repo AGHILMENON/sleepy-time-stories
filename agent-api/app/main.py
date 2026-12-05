@@ -1,8 +1,8 @@
-
 from functools import lru_cache
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Path as UrlPath
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -49,6 +49,17 @@ def get_store():
     return PlanStore(Path("plans"))
 
 
+def make_audio_story(story: dict, voice) -> dict:
+    """Narrate a finished story and add its audio details."""
+    audio = narrate(voice, story, out_dir=str(AUDIO_DIR))
+    return {
+        **story,
+        "audio_url": f"/audio/{Path(audio['audio_path']).name}",
+        "duration_seconds": audio["duration_seconds"],
+        "music": audio["music"],
+    }
+
+
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
@@ -67,15 +78,7 @@ def create_story(
         story = generate_story(writer, reviewer, req)
     except ValueError as e:
         raise HTTPException(status_code=502, detail=str(e))
-
-    audio = narrate(voice, story, out_dir=str(AUDIO_DIR))
-    file_name = Path(audio["audio_path"]).name
-    return {
-        **story,
-        "audio_url": f"/audio/{file_name}",
-        "duration_seconds": audio["duration_seconds"],
-        "music": audio["music"],
-    }
+    return make_audio_story(story, voice)
 
 
 # ---------- weekly plans ----------
@@ -100,3 +103,37 @@ def send_feedback(plan_id: str, fb: Feedback, store=Depends(get_store)):
     if plan is None:
         raise HTTPException(status_code=404, detail="Plan not found")
     return store.save(apply_feedback(plan, fb))
+
+
+@app.post("/plans/{plan_id}/nights/{night}/story")
+def night_story(
+    plan_id: str,
+    night: int = UrlPath(ge=1, le=7),
+    writer=Depends(get_writer),
+    reviewer=Depends(get_reviewer),
+    voice=Depends(get_voice),
+    store=Depends(get_store),
+):
+    plan = store.get(plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Plan not found")
+
+    tonight = plan["nights"][night - 1]
+    req = StoryRequest(
+        age_band=plan["age_band"], hero=plan["hero"], place=plan["place"],
+        minutes=tonight["minutes"], theme=tonight["beat"][:120],
+        extra_calm=tonight.get("extra_calm", False),
+    )
+    try:
+        story = generate_story(writer, reviewer, req)
+    except ValueError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    if tonight.get("music_mood"):                      # the plan's choice wins (e.g. rain)
+        story["music_mood"] = tonight["music_mood"]
+    result = make_audio_story(story, voice)
+
+    tonight["story_title"] = result["title"]           # the plan remembers what was played
+    tonight["audio_url"] = result["audio_url"]
+    store.save(plan)
+    return {**result, "night": night, "agent_note": plan["agent_note"]}

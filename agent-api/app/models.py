@@ -26,6 +26,7 @@ class StoryRequest(BaseModel):
     place: Place
     minutes: Minutes
     theme: str | None = Field(default=None, max_length=120)
+    extra_calm: bool = False             # start with slow breaths (after a hard night)
 
 
 class SafetyReview(BaseModel):

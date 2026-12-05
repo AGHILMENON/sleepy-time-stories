@@ -7,6 +7,7 @@ from app.prompts import (
 
 MOODS = {"forest", "rain", "waves", "night"}
 FILLER_BEAT = "The hero grows calm and sleepy."
+BREATHING_RULE = " Begin this section with the hero taking three slow, deep breaths."
 
 
 def sections_for(minutes: int) -> int:
@@ -41,6 +42,8 @@ def write_story(llm, req: StoryRequest, fix_notes: str = "") -> dict:
     for number, beat in enumerate(beats, start=1):
         previous = sections[-1][-400:] if sections else "none (this is the beginning)"
         ending_rule = ENDING_RULE_LAST if number == total else ENDING_RULE_NOT_LAST
+        if number == 1 and req.extra_calm:
+            ending_rule += BREATHING_RULE                    # calmer start after a hard night
         part = llm.complete_json(
             SECTION.format(
                 age=req.age_band, title=title, hero=req.hero, place=place,

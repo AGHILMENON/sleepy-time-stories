@@ -1,15 +1,16 @@
-
 import pytest
 from fastapi.testclient import TestClient
 
 from app.llm import FakeLLM
-from app.main import app, get_store, get_writer
+from app.main import app, get_reviewer, get_store, get_voice, get_writer
 from app.store import PlanStore
+from app.voice import FakeVoice
 
 client = TestClient(app)
 
 PLAN_REQ = {"age_band": "5-6", "hero": "owl", "place": "forest", "minutes": 10, "goal": "own_room"}
 AI_PLAN = {"title": "Ollie's Cosy Week", "nights": [f"Night {i} beat" for i in range(1, 8)]}
+GOOD_550 = " ".join(["The little owl yawned softly by the sea."] * 61)
 
 
 @pytest.fixture(autouse=True)
@@ -17,13 +18,35 @@ def fakes(tmp_path):
     """Every test gets a fake planner AI and an empty temporary plan folder."""
     app.dependency_overrides[get_writer] = lambda: FakeLLM([AI_PLAN])
     app.dependency_overrides[get_store] = lambda: PlanStore(tmp_path)
+    app.dependency_overrides[get_voice] = lambda: FakeVoice()
     yield
     app.dependency_overrides.clear()
 
 
-def new_plan():
-    return client.post("/plans", json=PLAN_REQ).json()
+def new_plan(**changes):
+    return client.post("/plans", json={**PLAN_REQ, **changes}).json()
 
+
+def story_answers(sections=3):
+    """The fake writer's answers for one 5-minute story: a plan, then each section."""
+    words = GOOD_550.split()
+    size = len(words) // sections
+    chunks = [" ".join(words[i * size:(i + 1) * size]) for i in range(sections - 1)]
+    chunks.append(" ".join(words[(sections - 1) * size:]))
+    outline = {"title": "Ollie's Nest", "music_mood": "forest", "beats": ["a", "b", "c"]}
+    return [outline] + [{"text": c} for c in chunks]
+
+
+def use_story_fakes():
+    writer = FakeLLM(story_answers())
+    review = {"safety": "pass", "safety_reasons": [], "calm": 5, "age_fit": 5,
+              "quality": 4, "fix_notes": ""}
+    app.dependency_overrides[get_writer] = lambda: writer
+    app.dependency_overrides[get_reviewer] = lambda: FakeLLM([review])
+    return writer
+
+
+# ---------- plans and feedback ----------
 
 def test_create_and_read_plan():
     plan = new_plan()
@@ -82,3 +105,31 @@ def test_never_shorter_than_five_minutes():
     updated = client.post(f"/plans/{pid}/feedback",
                           json={"night": 2, "outcome": "still_awake"}).json()
     assert updated["nights"][2]["minutes"] == 5
+
+
+# ---------- tonight's story from the plan ----------
+
+def test_story_for_a_night_uses_its_beat_and_is_saved():
+    plan = new_plan(minutes=5)
+    writer = use_story_fakes()
+    body = client.post(f"/plans/{plan['id']}/nights/1/story").json()
+    assert body["status"] == "approved"
+    assert body["night"] == 1
+    assert "Night 1 beat" in writer.calls[0][0]                  # the beat became the theme
+    saved = client.get(f"/plans/{plan['id']}").json()
+    assert saved["nights"][0]["audio_url"] == body["audio_url"]  # the plan remembers it
+
+
+def test_hard_night_gives_calmer_story_with_rain():
+    plan = new_plan()                                            # 10 minutes
+    client.post(f"/plans/{plan['id']}/feedback", json={"night": 1, "outcome": "still_awake"})
+    writer = use_story_fakes()                                   # night 2 is now 5 minutes
+    body = client.post(f"/plans/{plan['id']}/nights/2/story").json()
+    assert body["minutes"] == 5
+    assert body["music_mood"] == "rain"
+    assert "slow, deep breaths" in writer.calls[1][0]            # first section starts calm
+
+
+def test_night_must_be_1_to_7():
+    plan = new_plan()
+    assert client.post(f"/plans/{plan['id']}/nights/8/story").status_code == 422
