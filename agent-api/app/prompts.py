@@ -71,3 +71,20 @@ Fail safety if the story has ANY of: danger, violence, villains, monsters, death
 illness, a parent leaving, loud or sudden noises, scary darkness, sadness or tension,
 brand names, real people, TV characters, religious content, or an adult asking a child to keep secrets.
 When unsure, fail it."""
+
+PLANNER = """You plan a week of calm bedtime stories for a child aged {age}.
+
+The hero is a {hero} who lives in the {place}.
+The parent's gentle goal for this week: {goal}
+
+Plan exactly 7 nights. For each night write ONE short sentence: what the hero
+experiences that night. The nights build slowly and gently towards the goal.
+Night 1 is very easy and cosy. Night 7 shows the goal feeling normal and happy.
+
+Rules:
+- Never mention the goal as a problem or a fear. Show comfort, never worry.
+- Never include: """ + NEVER_INCLUDE + """.
+- No brand names, real people, TV characters or religious content.
+
+Reply as JSON only:
+{{"title": "a short name for this week's stories", "nights": ["night 1 sentence", "...", "night 7 sentence"]}}"""
