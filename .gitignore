@@ -19,4 +19,5 @@ agent-api/try_*.py
 agent-api/audio/
 *.wav
 agent-api/music/*.mp3
-agent-api/evals/results.csv
+agent-api/evals/results.csvagent-api/plans/
+agent-api/plans/agent-api/evals/results.csv
