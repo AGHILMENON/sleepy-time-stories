@@ -1,22 +1,26 @@
-﻿# Secrets
-.env
-*.pem
-service-account*.json
-
-# Python
+﻿# Python
 __pycache__/
-*.pyc
 .venv/
 venv/
 .pytest_cache/
 
-# Node
+# Node / web
 node_modules/
 dist/
 build/
 .expo/
+
+# Secrets — never commit
+.env
+*.pem
+service-account*.json
+
+# Local experiments
 agent-api/try_*.py
+
+# Generated files
 agent-api/audio/
 *.wav
 agent-api/music/*.mp3
+agent-api/plans/
 agent-api/evals/results.csv
