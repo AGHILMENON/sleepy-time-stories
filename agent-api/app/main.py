@@ -6,10 +6,10 @@ from fastapi import Path as UrlPath
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.accounts import router as accounts_router
 from app.adapt import apply_feedback
 from app.agent import generate_story
-from app.db import make_engine
-from app.db_store import DbPlanStore
+from app.deps import get_store
 from app.llm import OllamaLLM
 from app.models import Feedback, PlanRequest, StoryRequest
 from app.narrator import narrate
@@ -31,6 +31,9 @@ app.add_middleware(
 # Serve the finished audio files at /audio/<file>.wav
 app.mount("/audio", StaticFiles(directory=AUDIO_DIR), name="audio")
 
+# Signup, login and /me live in app/accounts.py
+app.include_router(accounts_router)
+
 
 def get_writer():
     return OllamaLLM("qwen3:8b")
@@ -44,11 +47,6 @@ def get_reviewer():
 def get_voice():
     from app.voice import KokoroVoice
     return KokoroVoice()              # loaded once, then reused
-
-
-@lru_cache
-def get_store():
-    return DbPlanStore(make_engine())  # Postgres from DATABASE_URL in .env, connected once
 
 
 def make_audio_story(story: dict, voice) -> dict:

@@ -16,12 +16,45 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class ParentRow(Base):
+    """One row per parent account. Only the parent's email, never the child's name."""
+
+    __tablename__ = "parents"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    consents: Mapped[list["ConsentRow"]] = relationship(
+        back_populates="parent",
+        cascade="all, delete-orphan",
+        order_by="ConsentRow.accepted_at",
+    )
+
+
+class ConsentRow(Base):
+    """Proof that a parent accepted the privacy notice: which version and when."""
+
+    __tablename__ = "consents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    parent_id: Mapped[str] = mapped_column(ForeignKey("parents.id", ondelete="CASCADE"), index=True)
+    version: Mapped[str] = mapped_column(String(20))
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    parent: Mapped[ParentRow] = relationship(back_populates="consents")
+
+
 class PlanRow(Base):
     """One row per weekly plan. No child names are stored here."""
 
     __tablename__ = "plans"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    parent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("parents.id", ondelete="CASCADE"), index=True, default=None
+    )
     title: Mapped[str] = mapped_column(Text)
     goal: Mapped[str] = mapped_column(String(40))
     age_band: Mapped[str] = mapped_column(String(10))
