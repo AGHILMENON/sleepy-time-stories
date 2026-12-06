@@ -23,7 +23,7 @@ class AccountStore:
             return self._public(parent)
 
     def find_by_email(self, email: str) -> dict | None:
-        """Used only by login: includes the password hash."""
+        """Used only by login and account deletion: includes the password hash."""
         with Session(self.engine) as session:
             parent = session.scalar(select(ParentRow).where(ParentRow.email == email))
             if parent is None:
@@ -34,6 +34,15 @@ class AccountStore:
         with Session(self.engine) as session:
             parent = session.get(ParentRow, parent_id)
             return None if parent is None else self._public(parent)
+
+    def delete(self, parent_id: str) -> bool:
+        """Delete the parent and everything that belongs to them, in one transaction."""
+        with Session(self.engine) as session, session.begin():
+            parent = session.get(ParentRow, parent_id)
+            if parent is None:
+                return False
+            session.delete(parent)  # consents, plans and nights go too (cascade)
+            return True
 
     @staticmethod
     def _public(parent: ParentRow) -> dict:

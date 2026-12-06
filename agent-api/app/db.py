@@ -31,6 +31,8 @@ class ParentRow(Base):
         cascade="all, delete-orphan",
         order_by="ConsentRow.accepted_at",
     )
+    # Deleting a parent deletes all their plans (and each plan's nights).
+    plans: Mapped[list["PlanRow"]] = relationship(cascade="all, delete-orphan")
 
 
 class ConsentRow(Base):

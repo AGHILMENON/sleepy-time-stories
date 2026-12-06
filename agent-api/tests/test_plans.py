@@ -1,8 +1,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app.account_store import AccountStore
 from app.db import make_engine
 from app.db_store import DbPlanStore
+from app.deps import get_accounts
 from app.llm import FakeLLM
 from app.main import app, get_reviewer, get_store, get_voice, get_writer
 from app.voice import FakeVoice
@@ -12,16 +14,31 @@ client = TestClient(app)
 PLAN_REQ = {"age_band": "5-6", "hero": "owl", "place": "forest", "minutes": 10, "goal": "own_room"}
 AI_PLAN = {"title": "Ollie's Cosy Week", "nights": [f"Night {i} beat" for i in range(1, 8)]}
 GOOD_550 = " ".join(["The little owl yawned softly by the sea."] * 61)
+PASSWORD = "sunshine123"
+
+
+def signup(email):
+    body = {"email": email, "password": PASSWORD, "accept_privacy": True}
+    return client.post("/auth/signup", json=body).json()["token"]
+
+
+def as_parent(token):
+    return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.fixture(autouse=True)
-def fakes(tmp_path):
-    """Every test gets a fake planner AI and its own empty test database (SQLite)."""
-    store = DbPlanStore(make_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}"))
+def plan_store(tmp_path, monkeypatch):
+    """Every test: a fresh test database, fake AI and voice, and a logged-in parent (Asha)."""
+    monkeypatch.setenv("JWT_SECRET", "test-only-secret-key-that-is-long-enough-123456")
+    engine = make_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+    store, accounts = DbPlanStore(engine), AccountStore(engine)
     app.dependency_overrides[get_writer] = lambda: FakeLLM([AI_PLAN])
     app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_accounts] = lambda: accounts
     app.dependency_overrides[get_voice] = lambda: FakeVoice()
-    yield
+    client.headers["Authorization"] = f"Bearer {signup('asha@example.com')}"
+    yield store
+    client.headers.pop("Authorization", None)
     app.dependency_overrides.clear()
 
 
@@ -121,6 +138,52 @@ def test_delete_plan_removes_it():
 
 def test_delete_unknown_plan_is_404():
     assert client.delete("/plans/" + "0" * 32).status_code == 404
+
+
+# ---------- locking: each parent sees only their own ----------
+
+def test_plans_need_login():
+    stranger = TestClient(app)                                   # no token at all
+    assert stranger.post("/plans", json=PLAN_REQ).status_code == 401
+    assert stranger.get("/plans").status_code == 401
+
+
+def test_other_parent_cannot_see_or_change_my_plan():
+    plan = new_plan()
+    ravi = as_parent(signup("ravi@example.com"))
+    pid = plan["id"]
+    assert client.get(f"/plans/{pid}", headers=ravi).status_code == 404
+    assert client.post(f"/plans/{pid}/feedback", headers=ravi,
+                       json={"night": 1, "outcome": "fell_asleep"}).status_code == 404
+    assert client.post(f"/plans/{pid}/nights/1/story", headers=ravi).status_code == 404
+    assert client.delete(f"/plans/{pid}", headers=ravi).status_code == 404
+    assert client.get(f"/plans/{pid}").status_code == 200        # still there for Asha
+
+
+def test_list_shows_only_my_plans():
+    new_plan()
+    new_plan()
+    ravi = as_parent(signup("ravi@example.com"))
+    client.post("/plans", json=PLAN_REQ, headers=ravi)
+    assert len(client.get("/plans").json()) == 2
+    assert len(client.get("/plans", headers=ravi).json()) == 1
+
+
+# ---------- delete my account ----------
+
+def test_delete_my_account_removes_everything(plan_store):
+    plan = new_plan()
+    res = client.request("DELETE", "/me", json={"password": PASSWORD})
+    assert res.status_code == 204
+    assert client.get("/me").status_code == 401                  # the account is gone
+    assert plan_store.get(plan["id"]) is None                    # and so is the plan
+
+
+def test_delete_account_needs_the_right_password(plan_store):
+    plan = new_plan()
+    res = client.request("DELETE", "/me", json={"password": "wrong-one"})
+    assert res.status_code == 403
+    assert plan_store.get(plan["id"]) is not None                # nothing was deleted
 
 
 # ---------- tonight's story from the plan ----------

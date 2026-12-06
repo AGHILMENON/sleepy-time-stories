@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from app.accounts import router as accounts_router
 from app.adapt import apply_feedback
 from app.agent import generate_story
-from app.deps import get_store
+from app.deps import current_parent, get_store
 from app.llm import OllamaLLM
 from app.models import Feedback, PlanRequest, StoryRequest
 from app.narrator import narrate
@@ -31,7 +31,7 @@ app.add_middleware(
 # Serve the finished audio files at /audio/<file>.wav
 app.mount("/audio", StaticFiles(directory=AUDIO_DIR), name="audio")
 
-# Signup, login and /me live in app/accounts.py
+# Signup, login, /me and delete-my-account live in app/accounts.py
 app.include_router(accounts_router)
 
 
@@ -60,6 +60,14 @@ def make_audio_story(story: dict, voice) -> dict:
     }
 
 
+def owned_plan(plan_id: str, parent: dict, store) -> dict:
+    """Return the plan only if it belongs to this parent. Someone else's plan looks like 'not found'."""
+    plan = store.get(plan_id)
+    if plan is None or plan.get("parent_id") != parent["id"]:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    return plan
+
+
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
@@ -81,34 +89,40 @@ def create_story(
     return make_audio_story(story, voice)
 
 
-# ---------- weekly plans ----------
+# ---------- weekly plans (login needed) ----------
 
 @app.post("/plans")
-def create_plan(req: PlanRequest, writer=Depends(get_writer), store=Depends(get_store)):
+def create_plan(
+    req: PlanRequest,
+    parent=Depends(current_parent),
+    writer=Depends(get_writer),
+    store=Depends(get_store),
+):
     plan = plan_week(writer, req)
+    plan["parent_id"] = parent["id"]                   # stamp the owner
     return store.save(plan)
 
 
+@app.get("/plans")
+def my_plans(parent=Depends(current_parent), store=Depends(get_store)):
+    return store.list_for(parent["id"])
+
+
 @app.get("/plans/{plan_id}")
-def read_plan(plan_id: str, store=Depends(get_store)):
-    plan = store.get(plan_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="Plan not found")
-    return plan
+def read_plan(plan_id: str, parent=Depends(current_parent), store=Depends(get_store)):
+    return owned_plan(plan_id, parent, store)
 
 
 @app.delete("/plans/{plan_id}", status_code=204)
-def delete_plan(plan_id: str, store=Depends(get_store)):
-    if not store.delete(plan_id):
-        raise HTTPException(status_code=404, detail="Plan not found")
+def delete_plan(plan_id: str, parent=Depends(current_parent), store=Depends(get_store)):
+    owned_plan(plan_id, parent, store)
+    store.delete(plan_id)
     return Response(status_code=204)
 
 
 @app.post("/plans/{plan_id}/feedback")
-def send_feedback(plan_id: str, fb: Feedback, store=Depends(get_store)):
-    plan = store.get(plan_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="Plan not found")
+def send_feedback(plan_id: str, fb: Feedback, parent=Depends(current_parent), store=Depends(get_store)):
+    plan = owned_plan(plan_id, parent, store)
     return store.save(apply_feedback(plan, fb))
 
 
@@ -116,14 +130,13 @@ def send_feedback(plan_id: str, fb: Feedback, store=Depends(get_store)):
 def night_story(
     plan_id: str,
     night: int = UrlPath(ge=1, le=7),
+    parent=Depends(current_parent),
     writer=Depends(get_writer),
     reviewer=Depends(get_reviewer),
     voice=Depends(get_voice),
     store=Depends(get_store),
 ):
-    plan = store.get(plan_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="Plan not found")
+    plan = owned_plan(plan_id, parent, store)
 
     tonight = plan["nights"][night - 1]
     req = StoryRequest(

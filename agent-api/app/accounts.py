@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.auth import DUMMY_HASH, hash_password, make_token, verify_password
@@ -19,6 +19,11 @@ class SignupRequest(BaseModel):
 class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class DeleteAccountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     password: str = Field(min_length=1, max_length=128)
 
 
@@ -48,3 +53,13 @@ def login(req: LoginRequest, accounts=Depends(get_accounts)):
 @router.get("/me")
 def me(parent=Depends(current_parent)):
     return parent
+
+
+@router.delete("/me", status_code=204)
+def delete_me(req: DeleteAccountRequest, parent=Depends(current_parent), accounts=Depends(get_accounts)):
+    """Delete my account and all my data. Asks for the password again, so a stolen token isn't enough."""
+    found = accounts.find_by_email(parent["email"])
+    if not verify_password(req.password, found["password_hash"]):
+        raise HTTPException(status_code=403, detail="Password is wrong")
+    accounts.delete(parent["id"])
+    return Response(status_code=204)
