@@ -1,18 +1,19 @@
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi import Path as UrlPath
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.adapt import apply_feedback
 from app.agent import generate_story
+from app.db import make_engine
+from app.db_store import DbPlanStore
 from app.llm import OllamaLLM
 from app.models import Feedback, PlanRequest, StoryRequest
 from app.narrator import narrate
 from app.planner import plan_week
-from app.store import PlanStore
 
 AUDIO_DIR = Path("audio")
 AUDIO_DIR.mkdir(exist_ok=True)
@@ -23,7 +24,7 @@ app = FastAPI(title="Sleepy Time Stories - Agent API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -45,8 +46,9 @@ def get_voice():
     return KokoroVoice()              # loaded once, then reused
 
 
+@lru_cache
 def get_store():
-    return PlanStore(Path("plans"))
+    return DbPlanStore(make_engine())  # Postgres from DATABASE_URL in .env, connected once
 
 
 def make_audio_story(story: dict, voice) -> dict:
@@ -95,6 +97,13 @@ def read_plan(plan_id: str, store=Depends(get_store)):
     if plan is None:
         raise HTTPException(status_code=404, detail="Plan not found")
     return plan
+
+
+@app.delete("/plans/{plan_id}", status_code=204)
+def delete_plan(plan_id: str, store=Depends(get_store)):
+    if not store.delete(plan_id):
+        raise HTTPException(status_code=404, detail="Plan not found")
+    return Response(status_code=204)
 
 
 @app.post("/plans/{plan_id}/feedback")

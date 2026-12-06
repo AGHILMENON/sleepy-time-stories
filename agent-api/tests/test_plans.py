@@ -1,9 +1,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app.db import make_engine
+from app.db_store import DbPlanStore
 from app.llm import FakeLLM
 from app.main import app, get_reviewer, get_store, get_voice, get_writer
-from app.store import PlanStore
 from app.voice import FakeVoice
 
 client = TestClient(app)
@@ -15,9 +16,10 @@ GOOD_550 = " ".join(["The little owl yawned softly by the sea."] * 61)
 
 @pytest.fixture(autouse=True)
 def fakes(tmp_path):
-    """Every test gets a fake planner AI and an empty temporary plan folder."""
+    """Every test gets a fake planner AI and its own empty test database (SQLite)."""
+    store = DbPlanStore(make_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}"))
     app.dependency_overrides[get_writer] = lambda: FakeLLM([AI_PLAN])
-    app.dependency_overrides[get_store] = lambda: PlanStore(tmp_path)
+    app.dependency_overrides[get_store] = lambda: store
     app.dependency_overrides[get_voice] = lambda: FakeVoice()
     yield
     app.dependency_overrides.clear()
@@ -105,6 +107,20 @@ def test_never_shorter_than_five_minutes():
     updated = client.post(f"/plans/{pid}/feedback",
                           json={"night": 2, "outcome": "still_awake"}).json()
     assert updated["nights"][2]["minutes"] == 5
+
+
+# ---------- deleting a plan ----------
+
+def test_delete_plan_removes_it():
+    plan = new_plan()
+    assert client.delete(f"/plans/{plan['id']}").status_code == 204
+    assert client.get(f"/plans/{plan['id']}").status_code == 404
+    assert client.post(f"/plans/{plan['id']}/feedback",
+                       json={"night": 1, "outcome": "fell_asleep"}).status_code == 404
+
+
+def test_delete_unknown_plan_is_404():
+    assert client.delete("/plans/" + "0" * 32).status_code == 404
 
 
 # ---------- tonight's story from the plan ----------
