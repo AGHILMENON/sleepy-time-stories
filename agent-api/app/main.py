@@ -1,10 +1,15 @@
+import os
+import secrets
+import tempfile
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi import Path as UrlPath
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.accounts import router as accounts_router
 from app.adapt import apply_feedback
@@ -49,6 +54,15 @@ def get_voice():
     return KokoroVoice()              # loaded once, then reused
 
 
+def require_service_key(x_service_key: str | None = Header(default=None)):
+    """Only the Core API knows this key. Parents and strangers can't call /agent/... directly."""
+    expected = os.getenv("AGENT_SERVICE_KEY")
+    if not expected:
+        raise HTTPException(status_code=503, detail="AGENT_SERVICE_KEY is not set on the Agent API")
+    if not x_service_key or not secrets.compare_digest(x_service_key.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Service key missing or wrong")
+
+
 def make_audio_story(story: dict, voice) -> dict:
     """Narrate a finished story and add its audio details."""
     audio = narrate(voice, story, out_dir=str(AUDIO_DIR))
@@ -73,7 +87,44 @@ def healthz():
     return {"ok": True}
 
 
-# ---------- one story ----------
+# ---------- agent worker endpoints (called only by the Core API) ----------
+
+class NarrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=20000)
+    music_mood: Literal["forest", "rain", "waves", "night"] = "night"
+
+
+@app.post("/agent/plan", dependencies=[Depends(require_service_key)])
+def agent_plan(req: PlanRequest, writer=Depends(get_writer)):
+    """Plan 7 nights. Gets only story choices: no names, no emails, no ids."""
+    return plan_week(writer, req)
+
+
+@app.post("/agent/story", dependencies=[Depends(require_service_key)])
+def agent_story(req: StoryRequest, writer=Depends(get_writer), reviewer=Depends(get_reviewer)):
+    """Write and safety-check one story. Returns text with the {CHILD} placeholder, never a name."""
+    try:
+        return generate_story(writer, reviewer, req)
+    except ValueError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.post("/agent/narrate", dependencies=[Depends(require_service_key)])
+def agent_narrate(req: NarrateRequest, voice=Depends(get_voice)):
+    """Turn a story into audio and send the WAV back. Nothing is kept on this service."""
+    with tempfile.TemporaryDirectory() as tmp:
+        audio = narrate(voice, req.model_dump(), out_dir=tmp)
+        wav = Path(audio["audio_path"]).read_bytes()
+    return Response(
+        content=wav,
+        media_type="audio/wav",
+        headers={"X-Duration-Seconds": str(audio["duration_seconds"]), "X-Music": str(audio["music"])},
+    )
+
+
+# ---------- one story (old, removed in Part 4) ----------
 
 @app.post("/stories")
 def create_story(
@@ -89,7 +140,7 @@ def create_story(
     return make_audio_story(story, voice)
 
 
-# ---------- weekly plans (login needed) ----------
+# ---------- weekly plans (old, moves to the Core API in Part 2) ----------
 
 @app.post("/plans")
 def create_plan(
