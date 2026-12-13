@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+httpx
+pytest==8.3.5
+python-dotenv
+sqlalchemy
+psycopg[binary]
+pyjwt
+pwdlib[argon2]
+email-validator

@@ -17,9 +17,11 @@ service-account*.json
 
 # Local experiments
 agent-api/try_*.py
+core-api/try_*.py
 
 # Generated files
 agent-api/audio/
+core-api/audio/
 *.wav
 agent-api/music/*.mp3
 agent-api/plans/
